@@ -2,6 +2,8 @@
 
 A local-first study assistant for Windows 10/11 built with Streamlit, Ollama (`qwen2.5:3b`), Sentence Transformers, ChromaDB, and SQLite. No paid API key is required.
 
+![AI StudyMate chat interface](assets/chat-demo.gif)
+
 ## Quick start
 1. Install **64-bit Python 3.11 or 3.12** from https://www.python.org/downloads/ and enable **Add Python to PATH**.
 2. Extract this folder to a location where your Windows account can write files.
@@ -92,4 +94,4 @@ Runtime process IDs, activity timestamps, and ownership metadata are stored unde
 ## Tests
 Lifecycle locking, nested leases, exception cleanup, cross-thread/process exclusion, retrieval selection, and chat UI layout contracts (including `transcript = st.container()`, `key='studymate_composer'`, `key='selected_vector_doc_id'`, `st.text_input(`, and `position: fixed`) are covered by unit/contract tests in `tests/`.
 
-![AI StudyMate chat interface](assets/chat-demo.gif)
+
