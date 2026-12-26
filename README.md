@@ -91,4 +91,5 @@ Runtime process IDs, activity timestamps, and ownership metadata are stored unde
 
 ## Tests
 Lifecycle locking, nested leases, exception cleanup, cross-thread/process exclusion, retrieval selection, and chat UI layout contracts (including `transcript = st.container()`, `key='studymate_composer'`, `key='selected_vector_doc_id'`, `st.text_input(`, and `position: fixed`) are covered by unit/contract tests in `tests/`.
-```[cite: 21]
+
+![AI StudyMate chat interface](assets/chat-demo.gif)
