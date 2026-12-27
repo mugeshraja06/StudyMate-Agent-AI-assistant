@@ -2,14 +2,42 @@ import sys, hashlib, uuid, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import streamlit as st
-from app.database import init_db, create_student, authenticate, list_students, add_document, get_documents, delete_document, clear_documents, save_chat, get_chats, clear_chats
+from app.database import init_db, create_student, authenticate, list_students, add_document, get_documents, delete_document, clear_documents, save_chat, get_chats, get_recent_history, clear_chats
 from app.ingestion import read_file, read_zip, read_url
 from app.rag import index_document, ask_stream, delete_document_vectors, clear_student_vectors
-from app.config import MAX_UPLOAD_MB, MODEL_NAME
+from app.config import MAX_UPLOAD_MB, MODEL_NAME, MAX_HISTORY_TURNS
 from app.lifecycle import touch_activity, application_operation, get_active_operation
 from app.navigation import PAGE_LABELS, disabled_navigation_pages
+from app.retrieval import format_citation_label
 
 GENERAL_DOC_ID = '__general__'
+
+FOLLOWUP_PROMPTS = (
+    ('Explain simpler', 'Explain your previous answer in simpler terms for a beginner.', ':material/lightbulb:'),
+    ('Give an example', 'Give a clear, simple example illustrating your previous answer.', ':material/code:'),
+    ('5-mark version', 'Rewrite your previous answer as a structured 5-mark exam answer with headings and numbered points.', ':material/edit_note:'),
+)
+
+
+def _render_sources_expander(sources):
+    if not sources:
+        return
+    with st.expander('Retrieved sources (selected material only)'):
+        for src in sources:
+            label = format_citation_label(
+                src.get('filename', 'document'),
+                src.get('chunk', 0),
+                page=src.get('page'),
+                distance=src.get('distance'),
+                bm25_hit=bool(src.get('bm25_hit', False)),
+            )
+            excerpt = (src.get('excerpt') or '').strip()
+            if excerpt:
+                with st.container(border=True):
+                    st.markdown(f'**{label}**')
+                    st.caption(excerpt)
+            else:
+                st.write(f'- {label}')
 
 st.set_page_config(page_title='AI StudyMate', page_icon='📚', layout='wide')
 init_db()
@@ -51,6 +79,7 @@ st.session_state.setdefault('pending_chat', None)
 st.session_state.setdefault('scroll_to_bottom', False)
 st.session_state.setdefault('indexing_active', False)
 st.session_state.setdefault('confirm_clear_chat', False)
+st.session_state.setdefault('last_incomplete_turn', None)
 
 @st.fragment(run_every="1s")
 def render_navigation():
@@ -217,6 +246,7 @@ def render_page_content():
                         with application_operation(operation='clearing_chat', student_id=active_student['id']):
                             clear_chats(active_student['id'])
                         st.session_state['confirm_clear_chat'] = False
+                        st.session_state['last_incomplete_turn'] = None
                         st.success('Chat history cleared.')
                         st.rerun()
                     except RuntimeError as exc:
@@ -252,11 +282,12 @@ def render_page_content():
         # CONVERSATION HISTORY
         # --------------------------------------------------
 
+        chat_history = get_chats(active_student['id'])
         transcript = st.container()
 
         with transcript:
 
-            for item in get_chats(active_student['id']):
+            for item in chat_history:
 
                 with st.chat_message('user'):
                     st.markdown(item['question'])
@@ -271,6 +302,8 @@ def render_page_content():
                         f"Answer · "
                         f"{item.get('answer_at') or item['created_at']}"
                     )
+                    if item.get('sources') and item.get('doc_id') not in (None, '', GENERAL_DOC_ID):
+                        _render_sources_expander(item['sources'])
 
         # --------------------------------------------------
         # STABLE BOTTOM COMPOSER + GEMINI THINKING LOADER
@@ -547,6 +580,74 @@ def render_page_content():
             )
 
         # --------------------------------------------------
+        # QUICK FOLLOW-UP BUTTONS (SCOPED TO ACTIVE DOC/MODE)
+        # --------------------------------------------------
+
+        incomplete_turn = st.session_state.get('last_incomplete_turn')
+        incomplete_matches = bool(
+            incomplete_turn
+            and selected_value
+            and incomplete_turn.get('doc_id') == selected_value
+        )
+        matching_saved = [
+            item for item in chat_history
+            if selected_value and item.get('doc_id') == selected_value
+        ]
+        if selected_value and not pending_chat and (matching_saved or incomplete_matches):
+            with transcript:
+                with st.container(horizontal=True):
+                    if incomplete_matches:
+                        if st.button(
+                            'Continue',
+                            key='followup_continue_btn',
+                            icon=':material/play_arrow:',
+                            type='primary',
+                            width='content',
+                            disabled=composer_locked,
+                        ):
+                            st.session_state['pending_chat'] = {
+                                'question': 'Continue from exactly where your previous answer stopped without repeating content.',
+                                'doc_id': None if selected_value == GENERAL_DOC_ID else selected_value,
+                                'is_general': (selected_value == GENERAL_DOC_ID),
+                                'qtime': time.strftime('%Y-%m-%d %H:%M:%S'),
+                                'history_override': [{
+                                    'question': incomplete_turn['question'],
+                                    'answer': incomplete_turn['answer'],
+                                }],
+                            }
+                            st.session_state['chat_streaming'] = True
+                            st.session_state['chat_status'] = 'thinking'
+                            st.session_state['scroll_to_bottom'] = True
+                            st.rerun()
+                    for label, prompt_text, icon_name in FOLLOWUP_PROMPTS:
+                        if st.button(
+                            label,
+                            key=f"followup_{label.lower().replace(' ', '_').replace('-', '_')}",
+                            icon=icon_name,
+                            width='content',
+                            disabled=composer_locked,
+                        ):
+                            override = (
+                                [{
+                                    'question': incomplete_turn['question'],
+                                    'answer': incomplete_turn['answer'],
+                                }]
+                                if incomplete_matches
+                                else None
+                            )
+                            st.session_state['pending_chat'] = {
+                                'question': prompt_text,
+                                'doc_id': None if selected_value == GENERAL_DOC_ID else selected_value,
+                                'is_general': (selected_value == GENERAL_DOC_ID),
+                                'qtime': time.strftime('%Y-%m-%d %H:%M:%S'),
+                                'history_override': override,
+                            }
+                            st.session_state['chat_streaming'] = True
+                            st.session_state['chat_status'] = 'thinking'
+                            st.session_state['scroll_to_bottom'] = True
+                            st.rerun()
+
+        # --------------------------------------------------
         # STAGE & GENERATE ANSWER
         # --------------------------------------------------
 
@@ -562,6 +663,7 @@ def render_page_content():
                 st.error('Enter a question before submitting.')
 
             else:
+                st.session_state['last_incomplete_turn'] = None
                 st.session_state['pending_chat'] = {
                     'question': question,
                     'doc_id': None if selected_doc_id == GENERAL_DOC_ID else selected_doc_id,
@@ -579,6 +681,15 @@ def render_page_content():
             selected_doc_id = pending_chat.get('doc_id')
             is_general_chat = bool(pending_chat.get('is_general', False))
             qtime = pending_chat['qtime']
+            history_scope_id = GENERAL_DOC_ID if is_general_chat else selected_doc_id
+            scoped_history = get_recent_history(
+                active_student['id'],
+                history_scope_id,
+                limit=MAX_HISTORY_TURNS,
+            )
+            if pending_chat.get('history_override'):
+                scoped_history = scoped_history + list(pending_chat['history_override'])
+            should_rerun_after = False
 
             try:
 
@@ -619,7 +730,8 @@ def render_page_content():
                                 active_student['id'],
                                 question,
                                 active_student['department'],
-                                selected_doc_id
+                                selected_doc_id,
+                                history=scoped_history,
                             ):
 
                                 if meta is not None:
@@ -654,16 +766,24 @@ def render_page_content():
 
                             if not complete:
 
+                                if answer:
+                                    st.session_state['last_incomplete_turn'] = {
+                                        'doc_id': history_scope_id,
+                                        'question': question,
+                                        'answer': answer,
+                                    }
+
                                 st.warning(
                                     'The answer reached the generation '
                                     'limit and may be incomplete. '
-                                    'Please ask to continue or shorten '
+                                    'Click Continue below or shorten '
                                     'the question. This response was '
                                     'not saved as a completed answer.'
                                 )
 
                             else:
 
+                                st.session_state['last_incomplete_turn'] = None
                                 st.caption(
                                     f'Answer · {atime}'
                                 )
@@ -674,29 +794,14 @@ def render_page_content():
                                         question,
                                         answer,
                                         qtime,
-                                        atime
+                                        atime,
+                                        doc_id=history_scope_id,
+                                        sources=(None if is_general_chat else sources),
                                     )
+                                    should_rerun_after = True
 
                             if sources and not is_general_chat:
-
-                                with st.expander(
-                                    'Retrieved sources '
-                                    '(selected material only)'
-                                ):
-
-                                    for src in sources:
-
-                                        distance = (
-                                            f" · distance {src['distance']}"
-                                            if src.get('distance') is not None
-                                            else ''
-                                        )
-
-                                        st.write(
-                                            f"- {src['filename']} "
-                                            f"· chunk {src['chunk']}"
-                                            f"{distance}"
-                                        )
+                                _render_sources_expander(sources)
 
                         except RuntimeError as e:
 
@@ -717,6 +822,9 @@ def render_page_content():
                 st.session_state['chat_streaming'] = False
                 st.session_state['chat_status'] = 'idle'
                 st.session_state['scroll_to_bottom'] = False
+
+            if should_rerun_after:
+                st.rerun()
 
         else:
             st.html('<div id="studymate-transcript-end"></div>')

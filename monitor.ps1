@@ -6,7 +6,7 @@ $log = Join-Path $root 'logs\lifecycle.log'
 $activityFile = Join-Path $state 'last_activity.txt'
 $ownerFile = Join-Path $state 'ollama-owned.json'
 $operationsDir = Join-Path $state 'active_operations'
-$idleSeconds = 1800
+$idleSeconds = 600
 
 function Write-Log([string]$Message) {
     Add-Content -Path $log -Value ("{0:u} {1}" -f (Get-Date).ToUniversalTime(), $Message)
@@ -41,7 +41,7 @@ function Stop-OwnedOllama {
     }
 }
 
-Write-Log 'Idle monitor started (30-minute timeout).'
+Write-Log 'Idle monitor started (10-minute timeout).'
 while ($true) {
     Start-Sleep -Seconds 60
     if (-not (Test-Path $ownerFile)) { continue }

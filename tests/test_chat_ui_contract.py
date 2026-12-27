@@ -1,9 +1,14 @@
 from pathlib import Path
+import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_SOURCE = (ROOT / 'app' / 'app.py').read_text(encoding='utf-8')
 RAG_SOURCE = (ROOT / 'app' / 'rag.py').read_text(encoding='utf-8')
+
+
+def _compact(text):
+    return re.sub(r'\s+', ' ', text)
 
 
 class ChatUIContractTests(unittest.TestCase):
@@ -22,7 +27,11 @@ class ChatUIContractTests(unittest.TestCase):
 
     def test_selector_is_sticky_and_retained_outside_clearable_form(self):
         composer = self.chat_section.split("with st.container(key='studymate_composer'):", 1)[1]
-        self.assertLess(composer.index('selected_value = st.selectbox('), composer.index("with st.form('chat_question_form', clear_on_submit=True):"))
+        composer_compact = _compact(composer)
+        self.assertLess(
+            composer_compact.index('selected_value = st.selectbox('),
+            composer_compact.index("with st.form( 'chat_question_form', clear_on_submit=True ):"),
+        )
         self.assertIn('position: fixed', self.chat_section)
         self.assertIn("key='selected_vector_doc_id'", composer)
 
@@ -38,15 +47,18 @@ class ChatUIContractTests(unittest.TestCase):
         self.assertIn('except RuntimeError as e:', self.chat_section)
 
     def test_rag_uses_chat_operation_lease_and_selected_document_filter(self):
-        self.assertIn("application_operation(operation='chat', student_id=student_id)", RAG_SOURCE)
+        rag_compact = _compact(RAG_SOURCE)
+        self.assertIn("application_operation( operation='chat', student_id=student_id )", rag_compact)
         self.assertIn("where={'doc_id': selected_doc_id}", RAG_SOURCE)
         self.assertIn("{'role': 'system', 'content': system_prompt}", RAG_SOURCE)
-        self.assertIn('is_document_overview_question(question)', RAG_SOURCE)
+        self.assertIn('is_document_overview_question(cleaned_question)', RAG_SOURCE)
         self.assertIn('OVERVIEW_TOP_K', RAG_SOURCE)
+        self.assertIn('keep_alive=OLLAMA_KEEP_ALIVE', RAG_SOURCE)
+        self.assertIn('reciprocal_rank_fusion(', RAG_SOURCE)
 
     def test_material_mutations_remain_disabled_during_any_operation(self):
         materials = APP_SOURCE.split("elif page=='My materials':", 1)[1]
-        self.assertGreaterEqual(materials.count('disabled=active_operation is not None'), 3)
+        self.assertGreaterEqual(materials.count('active_operation is not None'), 3)
 
 
 if __name__ == '__main__':

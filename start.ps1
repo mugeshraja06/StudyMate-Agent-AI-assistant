@@ -96,5 +96,5 @@ Start-Sleep -Seconds 3
 $check = Get-ProcessInfoById $streamlit.Id
 if (-not $check) { throw "Streamlit did not stay running. Check $errLog" }
 Write-Host 'AI StudyMate is running at http://localhost:8501' -ForegroundColor Green
-Write-Host 'Ollama will be stopped after 30 minutes without app activity, if AI StudyMate started it.' -ForegroundColor Cyan
+Write-Host 'Ollama will be stopped after 10 minutes without app activity, if AI StudyMate started it.' -ForegroundColor Cyan
 Start-Process 'http://localhost:8501'

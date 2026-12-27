@@ -1,12 +1,15 @@
 from pathlib import Path
 from io import BytesIO
+import re
 import zipfile
 import pymupdf as fitz
 from docx import Document
 import trafilatura
-from .config import MAX_ZIP_FILES, MAX_ZIP_UNCOMPRESSED_MB
+from .config import MAX_ZIP_FILES, MAX_ZIP_UNCOMPRESSED_MB, CHUNK_SIZE, CHUNK_OVERLAP
 
 ALLOWED = {'.pdf', '.docx', '.txt', '.md'}
+_PAGE_MARKER_RE = re.compile(r'^\[Page\s+(\d+)\]\s*$')
+_SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?])\s+')
 
 
 def _decode_text(data):
@@ -78,26 +81,131 @@ def read_url(url):
     return extracted
 
 
-def chunk_text(text, size=220, overlap=40):
-    # Character-based, paragraph-aware chunking. Preserves page/heading markers in text.
-    paragraphs = [p.strip() for p in text.splitlines() if p.strip()]
-    chunks, current = [], ''
-    for para in paragraphs:
-        candidate = (current + '\n' + para).strip()
+def _split_long_paragraph(para, size, overlap):
+    """Split a paragraph larger than `size` on sentence, then word boundaries."""
+    sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(para) if s.strip()]
+    pieces = []
+    current = ''
+    for sentence in sentences:
+        candidate = f'{current} {sentence}'.strip() if current else sentence
         if len(candidate) <= size:
             current = candidate
+            continue
+        if current:
+            pieces.append(current)
+            tail = _overlap_tail(current, overlap)
+            current = ''
         else:
-            if current: chunks.append(current)
-            if len(para) > size:
-                start = 0
-                while start < len(para):
-                    piece = para[start:start+size]
-                    if piece.strip(): chunks.append(piece)
-                    if start + size >= len(para): break
-                    start += size - overlap
-                current = ''
-            else:
-                tail = current[-overlap:] if current else ''
-                current = (tail + '\n' + para).strip()
-    if current: chunks.append(current)
-    return chunks
+            tail = ''
+        if len(sentence) <= size:
+            combined = f'{tail} {sentence}'.strip() if tail else sentence
+            current = combined if len(combined) <= size else sentence
+        else:
+            # Fall back to word-aware slicing (never splits normal words mid-token).
+            words = sentence.split()
+            buf = ''
+            for word in words:
+                cand = f'{buf} {word}'.strip() if buf else word
+                if len(cand) <= size:
+                    buf = cand
+                else:
+                    if buf:
+                        pieces.append(buf)
+                        w_tail = _overlap_tail(buf, overlap)
+                    else:
+                        w_tail = ''
+                    if len(word) > size:
+                        start = 0
+                        while start < len(word):
+                            part = word[start:start + size]
+                            if part.strip():
+                                pieces.append(part)
+                            if start + size >= len(word):
+                                break
+                            start += max(1, size - overlap)
+                        buf = ''
+                    else:
+                        cand_tail = f'{w_tail} {word}'.strip() if w_tail else word
+                        buf = cand_tail if len(cand_tail) <= size else word
+            current = buf
+    if current:
+        pieces.append(current)
+    return pieces
+
+
+def _overlap_tail(text, overlap):
+    """Take up to `overlap` trailing characters starting at a word boundary."""
+    if not text or overlap <= 0:
+        return ''
+    if len(text) <= overlap:
+        return text
+    snippet = text[-overlap:]
+    space_idx = snippet.find(' ')
+    if space_idx != -1 and space_idx < len(snippet) - 1:
+        return snippet[space_idx + 1:].strip()
+    return snippet.strip()
+
+
+def chunk_text_with_meta(text, size=CHUNK_SIZE, overlap=CHUNK_OVERLAP):
+    """Sentence- and paragraph-aware chunking that tracks PDF `[Page N]` markers.
+
+    Returns a list of ``(chunk_text, metadata)`` tuples. ``metadata`` contains
+    ``{'page': int}`` only when real PDF page markers are present.
+    """
+    lines = [p.strip() for p in (text or '').splitlines() if p.strip()]
+    results = []
+    current = ''
+    current_page = None
+    chunk_page = None
+
+    def flush():
+        nonlocal current, chunk_page
+        if current.strip():
+            meta = {'page': chunk_page} if chunk_page is not None else {}
+            results.append((current.strip(), meta))
+        current = ''
+        chunk_page = None
+
+    for line in lines:
+        marker = _PAGE_MARKER_RE.match(line)
+        if marker:
+            new_page = int(marker.group(1))
+            if current.strip():
+                flush()
+            current_page = new_page
+            continue
+
+        if chunk_page is None and current_page is not None:
+            chunk_page = current_page
+
+        candidate = (current + '\n' + line).strip() if current else line
+        if len(candidate) <= size:
+            current = candidate
+            continue
+
+        if current:
+            prev_page = chunk_page
+            tail = _overlap_tail(current, overlap)
+            flush()
+            chunk_page = current_page if current_page is not None else prev_page
+        else:
+            tail = ''
+
+        if len(line) > size:
+            for piece in _split_long_paragraph(line, size, overlap):
+                meta = {'page': current_page} if current_page is not None else {}
+                results.append((piece, meta))
+            current = ''
+            chunk_page = None
+        else:
+            combined = (tail + '\n' + line).strip() if tail else line
+            current = combined if len(combined) <= size else line
+            chunk_page = current_page
+
+    flush()
+    return results
+
+
+def chunk_text(text, size=CHUNK_SIZE, overlap=CHUNK_OVERLAP):
+    """Backward-compatible wrapper returning chunk strings only."""
+    return [chunk for chunk, _ in chunk_text_with_meta(text, size=size, overlap=overlap)]

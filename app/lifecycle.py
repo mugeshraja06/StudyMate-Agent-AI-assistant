@@ -28,7 +28,7 @@ OPERATION_GUARD = STATE / "operation.guard"  # OS-level cross-process mutex
 _OPERATION_LOCAL = threading.local()
 _PROCESS_OPERATION_GUARD = threading.Lock()
 OLLAMA_LOG = ROOT / "logs" / "ollama.log"
-IDLE_SECONDS = 30 * 60
+from .config import IDLE_SECONDS
 _OLLAMA_START_LOCK = threading.Lock()
 
 

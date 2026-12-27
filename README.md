@@ -12,18 +12,19 @@ A local-first study assistant for Windows 10/11 built with Streamlit, Ollama (`q
 5. The app opens at http://localhost:8501. Create a separate name/PIN profile for each student sharing this PC.
 
 ## Start, stop, restart and status
-- `start.bat` — starts Ollama if required, starts Streamlit in the background, starts the 30-minute idle monitor and opens the browser. Running it again does not intentionally start a second tracked Streamlit instance.
+- `start.bat` — starts Ollama if required, starts Streamlit in the background, starts the 10-minute idle monitor and opens the browser. Running it again does not intentionally start a second tracked Streamlit instance.
 - `stop.bat` — stops the AI StudyMate Streamlit process, its idle monitor, and only an Ollama `serve` process that AI StudyMate itself started. It never intentionally stops an independently running Ollama server.
 - `restart.bat` — performs the safe stop workflow, then starts the application again.
 - `status.bat` — reports Streamlit, Ollama, monitor and last-activity status.
 
-### Ollama 30-minute idle policy
+### Ollama 10-minute idle policy
 - Any Streamlit interaction while signed in refreshes the activity timestamp.
-- After 30 minutes without application activity, the hidden PowerShell monitor stops the Ollama process only if its PID, executable path, command line and process creation time still match the process AI StudyMate launched.
+- After 10 minutes without application activity, the hidden PowerShell monitor stops the Ollama process only if its PID, executable path, command line and process creation time still match the process AI StudyMate launched.
+- Every chat request also passes `keep_alive="10m"` to Ollama so even an externally started Ollama server unloads the model after 10 minutes idle.
 - If a student asks a question after Ollama has been stopped, AI StudyMate starts Ollama again automatically.
 - A running document-indexing or model-generation operation is protected from idle shutdown. `stop.bat` waits for active operations (up to 10 minutes); if work is still running, it aborts shutdown rather than forcefully interrupting it. Run `stop.bat` again after the operation completes.
 - If Ollama was already running before AI StudyMate started, it is treated as externally owned and is not stopped by the idle monitor or `stop.bat`.
-- The idle monitor checks once per minute, so shutdown occurs approximately 30–31 minutes after the last recorded interaction.
+- The idle monitor checks once per minute, so shutdown occurs approximately 10–11 minutes after the last recorded interaction.
 
 ## Features
 - **Per-student local profiles:** Protected by a PIN (PIN hash stored, not plaintext).
@@ -70,9 +71,9 @@ Lifecycle scripts do not delete or modify `data/`. Back up the complete `data/` 
 Runtime process IDs, activity timestamps, and ownership metadata are stored under `state/`; logs are stored under `logs/`. These are operational files, not student records.
 
 ## CPU-only performance defaults
-- Conservative Ollama defaults: one parallel request, one loaded model, 2,048-token context (`LLM_CONTEXT`), 450-token output limit (`LLM_MAX_TOKENS`), and `num_thread=4`.
-- Sentence Transformers runs on CPU and embeds in batches of eight (`EMBED_BATCH_SIZE`).
-- Paragraph-aware character chunking remains at 220 characters with 40-character overlap (existing ChromaDB vectors do not require re-indexing).
+- Conservative Ollama defaults: one parallel request, one loaded model, 2,560-token context (`LLM_CONTEXT`), 1,100-token output limit (`LLM_MAX_TOKENS`), `keep_alive="10m"`, and `num_thread=4`.
+- Sentence Transformers runs on CPU and embeds in batches of four (`EMBED_BATCH_SIZE`).
+- New uploads use sentence/paragraph-aware chunking at 650 characters with 100-character overlap (`CHUNK_SIZE` / `CHUNK_OVERLAP`), PDF page tracking, and SQLite FTS5 hybrid search (`TOP_K = 4`). Existing ChromaDB vectors remain readable without forced re-indexing and fall back cleanly to dense-only search and `chunk N` citations.
 
 ## Important notes
 - This is a local prototype suitable for pilot testing, not a hardened institutional deployment. A PIN is local profile separation, not enterprise identity management or disk encryption. Use separate Windows accounts for stronger isolation on shared machines.
@@ -93,5 +94,3 @@ Runtime process IDs, activity timestamps, and ownership metadata are stored unde
 
 ## Tests
 Lifecycle locking, nested leases, exception cleanup, cross-thread/process exclusion, retrieval selection, and chat UI layout contracts (including `transcript = st.container()`, `key='studymate_composer'`, `key='selected_vector_doc_id'`, `st.text_input(`, and `position: fixed`) are covered by unit/contract tests in `tests/`.
-
-
